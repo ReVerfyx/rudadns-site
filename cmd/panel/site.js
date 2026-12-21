@@ -1,4 +1,4 @@
-import * as THREE from './three.module.js';
+let THREE;
 
 const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => Array.from(root.querySelectorAll(s));
@@ -74,11 +74,12 @@ async function checkConn() {
   await new Promise(r => setTimeout(r, 1400));
   try {
     const res = await fetch('/api/check?probe=' + probe, { cache: 'no-store' });
+    if (!res.ok) throw new Error('DNS check failed');
     const json = await res.json();
     if (json.dns) {
       banner.className = 'banner ok';
       banner.textContent = 'DNS настроен — запросы идут через RUDA DNS';
-      hint.textContent = 'Доступ к нейросетям и играм Supercell активен.';
+      hint.textContent = 'Тестовый запрос прошёл через RUDA DNS.';
     } else {
       banner.className = 'banner bad';
       banner.textContent = 'DNS пока не настроен';
@@ -137,6 +138,7 @@ $$('.tab').forEach(tab => {
   });
 });
 
+document.documentElement.classList.add('js');
 const reveal = new IntersectionObserver(entries => {
   entries.forEach(entry => {
     if (entry.isIntersecting) {
@@ -181,7 +183,7 @@ let curScale = 0.01;
 let curNodeOpacity = 1;
 let spin = 0;
 let sunTimer = 0;
-let sunWorld = new THREE.Vector3(1, 0, 0);
+let sunWorld;
 let userLonRad = 0;
 let a0 = -Math.PI / 2;
 
@@ -753,8 +755,6 @@ function renderLoop() {
 
 function fail3D(error) {
   document.documentElement.classList.add('no-webgl');
-  const l = $('#loader');
-  if (l) l.classList.add('done');
   console.warn('WebGL disabled:', error);
 }
 
@@ -804,18 +804,18 @@ function boot3D() {
           renderer.setAnimationLoop(renderLoop);
         }
       });
-      setTimeout(() => {
-        const l = $('#loader');
-        if (l) l.classList.add('done');
-      }, 480);
     }).catch(fail3D);
   } catch (error) {
     fail3D(error);
   }
 }
 
-boot3D();
-setTimeout(() => {
-  const l = $('#loader');
-  if (l) l.classList.add('done');
-}, 3200);
+if (reduceMotion || navigator.connection?.saveData) {
+  document.documentElement.classList.add('no-webgl');
+} else {
+  import('./three.module.js').then(module => {
+    THREE = module;
+    sunWorld = new THREE.Vector3(1, 0, 0);
+    boot3D();
+  }).catch(fail3D);
+}
