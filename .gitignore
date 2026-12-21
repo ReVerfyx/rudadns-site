@@ -1,0 +1,13 @@
+/build/
+/dist/
+*.apk
+*.idsig
+*.ks
+*.jks
+*.pem
+*.key
+config.yaml
+.env
+.env.*
+*.log
+.DS_Store
