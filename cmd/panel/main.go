@@ -116,7 +116,18 @@ func secureHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
 		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://*.dns.rudadns.online; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+		host := r.Host
+		if name, _, err := net.SplitHostPort(host); err == nil {
+			host = name
+		}
+		if strings.EqualFold(host, "www.rudadns.online") &&
+			(r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			!strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
+			http.Redirect(w, r, "https://rudadns.online"+r.URL.RequestURI(), http.StatusMovedPermanently)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("X-Robots-Tag", "noindex")
 			h.Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)
