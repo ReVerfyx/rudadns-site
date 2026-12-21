@@ -4,7 +4,7 @@ const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => Array.from(root.querySelectorAll(s));
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const lerp = (a, b, t) => a + (b - a) * t;
-const smooth = t => t * t * (3 - 2 * t);
+
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const pointerFine = window.matchMedia('(pointer: fine)').matches;
 let scenePulse = 0;
@@ -28,7 +28,7 @@ if (spotlight && pointerFine && !reduceMotion) {
   }, { passive: true });
 }
 
-$$('.bento-card').forEach(card => {
+$$('.service').forEach(card => {
   if (!pointerFine || reduceMotion) return;
   card.addEventListener('pointermove', event => {
     const r = card.getBoundingClientRect();
@@ -56,45 +56,50 @@ function randomHex(n) {
   return Array.from(a, b => b.toString(16).padStart(2, '0')).join('');
 }
 
-let checking = false;
-async function checkConn() {
-  if (checking) return;
-  checking = true;
-  const banner = $('#banner');
-  const hint = $('#sthint');
-  const btn = $('#checkBtn');
-  banner.className = 'banner wait';
-  banner.textContent = 'Проверяем подключение…';
-  hint.textContent = 'Отправляем тестовый DNS-запрос. Это займёт около двух секунд.';
-  btn.disabled = true;
-  const probe = randomHex(4);
-  try {
-    fetch('https://' + probe + '.dns.rudadns.online/', { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
-  } catch (_) {}
-  await new Promise(r => setTimeout(r, 1400));
-  try {
-    const res = await fetch('/api/check?probe=' + probe, { cache: 'no-store' });
-    if (!res.ok) throw new Error('DNS check failed');
-    const json = await res.json();
-    if (json.dns) {
-      banner.className = 'banner ok';
-      banner.textContent = 'DNS настроен — запросы идут через RUDA DNS';
-      hint.textContent = 'Тестовый запрос прошёл через RUDA DNS.';
-    } else {
-      banner.className = 'banner bad';
-      banner.textContent = 'DNS пока не настроен';
-      hint.textContent = 'Включите Частный DNS → dns.rudadns.online и повторите проверку.';
-    }
-  } catch (_) {
-    banner.className = 'banner bad';
-    banner.textContent = 'Не удалось проверить подключение';
-    hint.textContent = 'Проверьте интернет и попробуйте ещё раз.';
-  }
-  btn.disabled = false;
-  checking = false;
+const checkButton = $('#checkBtn');
+const checkCard = $('.check-card');
+function report(state, title, hint) {
+  checkCard.dataset.state = state;
+  $('#banner').className = 'banner ' + (state === 'error' ? 'bad' : state);
+  $('#banner').textContent = title;
+  $('#sthint').textContent = hint;
+  checkButton.disabled = state === 'wait';
 }
-$('#checkBtn').addEventListener('click', checkConn);
-setTimeout(checkConn, 900);
+
+async function checkConn() {
+  if (checkButton.disabled) return;
+  report('wait', 'Проверяем DNS…', 'Ждём тестовый запрос с этого устройства.');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 9000);
+  try {
+    const probe = randomHex(4);
+    const options = { cache: 'no-store', signal: controller.signal };
+    fetch('https://' + probe + '.dns.rudadns.online/', { ...options, mode: 'no-cors' }).catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, 1400));
+    const res = await fetch('/api/check?probe=' + probe, options);
+    if (!res.ok) throw new Error('DNS check failed');
+    const result = await res.json();
+    if (typeof result.dns !== 'boolean') throw new Error('Unexpected DNS response');
+    if (result.dns) {
+      report('ok', 'RUDA DNS подключён', 'Тестовый запрос прошёл через RUDA DNS.');
+    } else {
+      report('bad', 'Запрос не найден', 'Проверьте адрес DNS в настройках устройства или браузера и повторите проверку.');
+    }
+  } catch {
+    report('error', 'Проверка недоступна', 'Не удалось получить ответ сервера. Попробуйте ещё раз позже.');
+  } finally {
+    clearTimeout(timeout);
+    controller.abort();
+  }
+}
+checkButton.addEventListener('click', checkConn);
+const checkObserver = new IntersectionObserver(entries => {
+  if (entries.some(entry => entry.isIntersecting)) {
+    checkObserver.disconnect();
+    if (checkCard.dataset.state === 'idle') checkConn();
+  }
+});
+checkObserver.observe(checkCard);
 
 $$('.copy').forEach(button => {
   button.addEventListener('click', async () => {
@@ -175,13 +180,59 @@ let stars, clock;
 let nodes = [];
 let packetSprites = [];
 let initialized = false;
-let firstFrame = true;
-let layout = null;
-let curX = 0;
-let curY = 0;
-let curScale = 0.01;
-let curNodeOpacity = 1;
+let layout;
 let spin = 0;
+let paused = false;
+let drag = null;
+const planet = $('.planet');
+const motion = $('#motion');
+
+function turn(delta) {
+  spin += delta;
+  scenePulse = 0.6;
+  if (paused) renderLoop();
+}
+function bindGlobe() {
+  planet.classList.add('ready3d');
+  $('.orbit-controls').hidden = false;
+  canvas.tabIndex = 0;
+  canvas.removeAttribute('aria-hidden');
+  canvas.setAttribute('aria-label', 'Земля. Поворачивайте стрелками влево и вправо или перетаскиванием.');
+  canvas.addEventListener('pointerdown', e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    canvas.setPointerCapture(e.pointerId);
+    drag = { id: e.pointerId, x: e.clientX };
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (drag?.id !== e.pointerId) return;
+    turn((e.clientX - drag.x) * Math.PI / (2 * layout.earthR));
+    drag.x = e.clientX;
+  });
+  canvas.addEventListener('lostpointercapture', () => { drag = null; });
+  canvas.addEventListener('keydown', e => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    e.preventDefault();
+    turn(e.key === 'ArrowLeft' ? -0.4 : 0.4);
+  });
+  $('#west').onclick = () => turn(-0.4);
+  $('#east').onclick = () => turn(0.4);
+  let visible = true;
+  const sync = () => {
+    clock.getDelta();
+    renderer.setAnimationLoop(!paused && visible && !document.hidden ? renderLoop : null);
+  };
+  motion.onclick = () => {
+    paused = !paused;
+    motion.textContent = paused ? 'Вращать' : 'Пауза';
+    sync();
+  };
+  document.addEventListener('visibilitychange', sync);
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    sync();
+  }).observe(planet);
+  new ResizeObserver(resizeScene).observe(planet);
+}
 let sunTimer = 0;
 let sunWorld;
 let userLonRad = 0;
@@ -277,60 +328,13 @@ function updateSun() {
   if (atmoMat) atmoMat.uniforms.uSunDir.value.copy(sunWorld);
 }
 
-function ellipseRadius(rx, ry, angle) {
-  const cx = Math.cos(angle), sy = Math.sin(angle);
-  return 1 / Math.sqrt((cx / rx) * (cx / rx) + (sy / ry) * (sy / ry));
-}
-
 function computeLayout() {
-  const W = window.innerWidth;
-  const H = window.innerHeight;
-  const sy = window.scrollY;
+  const W = Math.max(1, planet.clientWidth);
+  const H = Math.max(1, planet.clientHeight);
+  const size = Math.min(W, H);
   const ppw = H / (2 * CAM_Z * Math.tan(FOV * DEG / 2));
-  const wide = W > 740;
-
-  if (wide) {
-    const side = $('.hero-side').getBoundingClientRect();
-    const grid = $('.hero-grid').getBoundingClientRect();
-    const top = Math.min(side.top, grid.top) + sy;
-    const bottom = Math.max(side.bottom, grid.bottom) + sy;
-    const left = side.left;
-    const right = Math.max(side.right, grid.right);
-    const cx = (left + right) / 2;
-    const cy = (top + bottom) / 2;
-    const halfW = Math.max(90, (right - left) / 2 - 2);
-    const halfH = Math.max(150, (bottom - top) / 2 - 2);
-    const iconPx = clamp(44, W * 0.04, 58);
-    const Rx = Math.max(72, halfW - iconPx / 2 - 8);
-    const RyMax = (halfH - iconPx / 2 - 8) / 0.866;
-    const Ry = Math.max(56, Math.min(Rx * 1.2, RyMax));
-    const diag = ellipseRadius(Rx, Ry, Math.PI / 3);
-    const R = Math.max(52, Math.min(Rx - iconPx / 2 - 12, diag - iconPx / 2 - 14));
-    return { mode: 'wide', W, H, ppw, cx, cy, Rx, Ry, earthR: R, iconPx };
-  }
-
-  const grid = $('.hero-grid').getBoundingClientRect();
-  const actions = $('.hero-actions').getBoundingClientRect();
-  const actionsBottom = actions.bottom + sy;
-  const dock = $('.dock');
-  const dockVisible = dock && getComputedStyle(dock).display !== 'none';
-  const drect = dock ? dock.getBoundingClientRect() : null;
-  const bottomLimit = dockVisible ? drect.top - 8 : H - 28;
-  let top = actionsBottom + 10;
-  let areaH = bottomLimit - top;
-  if (areaH < 140) {
-    areaH = Math.max(140, H - 44 - top);
-  }
-  const cx = grid.left + grid.width / 2;
-  const cy = top + areaH / 2;
-  const halfW = Math.max(120, grid.width / 2 - 2);
-  const iconPx = clamp(36, W * 0.105, 48);
-  const Rx = Math.max(80, halfW - iconPx / 2 - 6);
-  const RyMax = (areaH / 2 - iconPx / 2 - 4) / 0.866;
-  const Ry = Math.max(46, Math.min(Rx * 0.7, RyMax));
-  const diag = ellipseRadius(Rx, Ry, Math.PI / 3);
-  const R = Math.max(46, Math.min(Rx - iconPx / 2 - 12, diag - iconPx / 2 - 12, 150, areaH * 0.4));
-  return { mode: 'compact', W, H, ppw, cx, cy, Rx, Ry, earthR: R, iconPx };
+  return { W, H, ppw, Rx: size * .415, Ry: size * .435,
+    earthR: size * .308, iconPx: Math.min(54, size * .106) };
 }
 
 function createScene(assets) {
@@ -582,9 +586,10 @@ function createScene(assets) {
   applyLayout();
 
   clock = new THREE.Clock();
-  firstFrame = true;
+  resizeScene();
   initialized = true;
-  renderer.setAnimationLoop(renderLoop);
+  bindGlobe();
+  renderLoop();
 }
 
 function applyLayout() {
@@ -626,8 +631,9 @@ function resizeScene() {
   camera.updateProjectionMatrix();
   const ratio = Math.min(window.devicePixelRatio || 1, layout.W < 740 ? 1.5 : 2);
   renderer.setPixelRatio(ratio);
-  renderer.setSize(layout.W, layout.H);
+  renderer.setSize(layout.W, layout.H, false);
   applyLayout();
+  if (paused) renderLoop();
 }
 
 function updateNodes(t, pulse, fade, scale) {
@@ -676,66 +682,18 @@ function renderLoop() {
   if (!initialized) return;
   const dt = Math.min(clock.getDelta(), 0.05);
   const t = clock.elapsedTime;
-  const W = window.innerWidth;
-  const H = window.innerHeight;
-
-  const card = $('.b-free');
-  let influence = 0;
-  let cardCx = layout.cx;
-  let cardCy = layout.cy;
-  let cardR = layout.earthR;
-  let alpha = 1;
-
-  if (card) {
-    const cr = card.getBoundingClientRect();
-    cardCx = cr.left + cr.width / 2;
-    cardCy = cr.top + cr.height / 2;
-    const dist = Math.abs(cardCy - H * 0.48);
-    const raw = clamp(1 - (dist - H * 0.1) / (H * 0.64), 0, 1);
-    influence = smooth(raw);
-    const fit = Math.min(cr.width, cr.height) * 0.46;
-    cardR = clamp(fit, layout.earthR * 0.9, layout.earthR * 1.85);
-    alpha = clamp((cardCy + H * 0.08) / (H * 0.28), 0, 1);
-  }
-
-  const targetX = layout.cx + (cardCx - layout.cx) * influence;
-  const targetY = layout.cy + (cardCy - layout.cy) * influence;
-  const targetR = layout.earthR + (cardR - layout.earthR) * influence;
-  const tx = (targetX - W / 2) / layout.ppw;
-  const ty = (H / 2 - targetY) / layout.ppw;
-  const ts = targetR / layout.ppw;
-
-  const first = firstFrame;
-  if (first) {
-    curX = tx;
-    curY = ty;
-    curScale = ts;
-    firstFrame = false;
-  }
-  const k = 1 - Math.exp(-dt * 7.5);
-  curX = lerp(curX, tx, k);
-  curY = lerp(curY, ty, k);
-  curScale = lerp(curScale, ts, k);
-
-  world.position.set(curX, curY, 0);
+  const curScale = layout.earthR / layout.ppw;
   earthGroup.scale.setScalar(curScale);
-
-  if (!reduceMotion) spin += dt * 0.031;
+  if (!paused && !drag) spin += dt * 0.055;
   earthMesh.rotation.y = a0 + spin;
-  cloudMesh.rotation.y = a0 + spin * 1.025 + 0.012 * Math.sin(t * 0.03);
+  cloudMesh.rotation.y = a0 + spin + 0.012 * Math.sin(t * 0.03);
 
   scenePulse *= Math.exp(-dt * 2.8);
   const pulse = scenePulse;
 
   earthGlow.material.opacity = 0.24 + 0.035 * Math.sin(t * 0.5) + pulse * 0.06;
 
-  const heroPresence = clamp(1 - (window.scrollY - H * 0.5) / (H * 0.24), 0, 1);
-  const leave = 1 - smooth(clamp((influence - 0.04) / 0.3, 0, 1));
-  const nodesAllowed = window.scrollY < H * 0.68 && influence < 0.42;
-  const targetNodes = nodesAllowed ? heroPresence * leave : 0;
-  if (first || !nodesAllowed) curNodeOpacity = targetNodes;
-  curNodeOpacity = lerp(curNodeOpacity, targetNodes, 1 - Math.exp(-dt * 8));
-  updateNodes(reduceMotion ? t * 0.25 : t, pulse, curNodeOpacity, curScale);
+  updateNodes(t, pulse, 1, curScale);
 
   if (!reduceMotion) {
     stars.rotation.y += dt * 0.005;
@@ -748,9 +706,7 @@ function renderLoop() {
     updateSun();
   }
 
-  const a = alpha.toFixed(3);
-  if (canvas.style.opacity !== a) canvas.style.opacity = a;
-  if (alpha > 0.004) renderer.render(scene, camera);
+  renderer.render(scene, camera);
 }
 
 function fail3D(error) {
@@ -774,7 +730,7 @@ function boot3D() {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, window.innerWidth < 740 ? 1.5 : 2));
-    renderer.setSize(window.innerWidth, window.innerHeight);
+
 
     const loader = new THREE.TextureLoader();
     const loadTex = (url, colorSpace = THREE.SRGBColorSpace) => new Promise((resolve, reject) => {
@@ -793,17 +749,6 @@ function boot3D() {
     ]).then(results => {
       const [day, night, spec, clouds, ...appImages] = results;
       createScene({ day, night, spec, clouds, apps: appImages });
-      window.addEventListener('resize', resizeScene, { passive: true });
-      document.addEventListener('visibilitychange', () => {
-        if (!initialized) return;
-        if (document.hidden) {
-          renderer.setAnimationLoop(null);
-        } else {
-          clock.getDelta();
-          updateSun();
-          renderer.setAnimationLoop(renderLoop);
-        }
-      });
     }).catch(fail3D);
   } catch (error) {
     fail3D(error);
